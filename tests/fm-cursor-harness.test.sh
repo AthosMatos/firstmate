@@ -25,6 +25,12 @@ set -u
 # shellcheck source=tests/lib.sh
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
+# Drop omp's ambient harness marker (and Cursor's, which shares the hazard)
+# so detection cases pinning CLAUDECODE or a fake ps ancestry cannot be
+# outranked by the harness session running this suite; omp sets OMPCODE=1
+# for children and it precedes CLAUDECODE in bin/fm-harness.sh.
+unset OMPCODE CURSOR_AGENT CURSOR_INVOKED_AS 2>/dev/null || true
+
 # shellcheck source=bin/fm-cursor-lib.sh
 . "$ROOT/bin/fm-cursor-lib.sh"
 # shellcheck source=bin/fm-busy-lib.sh
@@ -184,7 +190,7 @@ test_cursor_marker_outranks_inherited_claudecode() {
   out=$(CLAUDECODE=1 CURSOR_INVOKED_AS=cursor-agent "$HARNESS")
   [ "$out" = cursor ] || fail "CLAUDECODE + CURSOR_INVOKED_AS must detect cursor, got '$out'"
   # Both cursor markers stand alone, and neither steals a plain claude session.
-  out=$(env -u CLAUDECODE CURSOR_AGENT=1 "$HARNESS")
+  out=$(env -u CLAUDECODE -u OMPCODE CURSOR_AGENT=1 "$HARNESS")
   [ "$out" = cursor ] || fail "CURSOR_AGENT alone must detect cursor, got '$out'"
   out=$(env -u CURSOR_AGENT -u CURSOR_INVOKED_AS CLAUDECODE=1 "$HARNESS")
   [ "$out" = claude ] || fail "CLAUDECODE alone must still detect claude, got '$out'"

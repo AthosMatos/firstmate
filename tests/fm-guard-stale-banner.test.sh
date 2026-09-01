@@ -79,7 +79,13 @@ run_guard_case_autoarm() {
 # legitimately unheld during a hand-off.
 run_guard_case_extension() {
   local dir=$1
-  FM_ROOT_OVERRIDE="$(case_root "$dir")" \
+  # Clear every ambient harness marker so the verdict's ownership dispatcher
+  # resolves the harness from nothing but this fixture's Pi-shaped evidence;
+  # a suite run from inside omp otherwise leaks OMPCODE and the dispatcher
+  # would look for omp extension markers instead.
+  env -u CLAUDECODE -u OMPCODE -u CURSOR_AGENT -u CURSOR_INVOKED_AS \
+    -u GROK_AGENT -u PI_CODING_AGENT -u FM_PI_HARNESS \
+    FM_ROOT_OVERRIDE="$(case_root "$dir")" \
     FM_HOME="$(case_home "$dir")" \
     FM_GUARD_GRACE=999 \
     FM_SUPERVISION_MODEL=extension \
@@ -666,7 +672,7 @@ test_pi_harness_routes_itself_to_the_extension_model() {
     pid=$!
     record_pi_extension_session "$dir" "$pid" || fail "could not record the Pi extension session"
     touch "$home/state/.last-watcher-beat"
-    out=$(env -u CLAUDECODE -u CURSOR_AGENT -u CURSOR_INVOKED_AS -u GROK_AGENT -u FM_SUPERVISION_MODEL \
+    out=$(env -u CLAUDECODE -u OMPCODE -u CURSOR_AGENT -u CURSOR_INVOKED_AS -u GROK_AGENT -u FM_SUPERVISION_MODEL \
       "${pi_env[@]}" \
       FM_ROOT_OVERRIDE="$(case_root "$dir")" \
       FM_HOME="$home" \

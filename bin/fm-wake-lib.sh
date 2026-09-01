@@ -153,10 +153,11 @@ fm_watcher_healthy() {
 #               watcher is armed at each turn end and exits on its wake, so it
 #               runs only BETWEEN turns. Mid-turn a fresh beacon with no live
 #               watcher process is the healthy state.
-#   extension   Pi (and pi-signed): .pi/extensions/fm-primary-pi-watch.ts owns
-#               continuity. It tears the watcher down on every actionable wake and
-#               spawns the replacement itself, so a genuinely unheld singleton lock
-#               is healthy during that hand-off only with extension ownership and a
+#   extension   Pi (and pi-signed) and omp: .pi/extensions/fm-primary-pi-watch.ts
+#               or .omp/extensions/fm-primary-omp-watch.ts owns continuity. It
+#               tears the watcher down on every actionable wake and spawns the
+#               replacement itself, so a genuinely unheld singleton lock is
+#               healthy during that hand-off only with extension ownership and a
 #               fresh beacon. Any held but unhealthy lock remains down.
 #   persistent  every other harness (codex foreground checkpoint, opencode/grok
 #               background arm, tmux, unknown): the watcher runs as a tracked live
@@ -172,7 +173,7 @@ fm_supervision_model() {
   harness=$("$FM_WAKE_LIB_DIR/fm-harness.sh" 2>/dev/null || printf unknown)
   case "$harness" in
     claude|cursor) printf 'autoarm\n' ;;
-    pi|pi-signed) printf 'extension\n' ;;
+    pi|pi-signed|omp) printf 'extension\n' ;;
     *) printf 'persistent\n' ;;
   esac
 }
@@ -235,6 +236,40 @@ fm_pi_extension_owns_supervision() {
   fm_pid_alive "$session_pid"
 }
 
+# fm_omp_extension_owns_supervision <state> <root>
+# The omp sibling of fm_pi_extension_owns_supervision: both tracked omp
+# extensions (.omp/extensions/) loaded at their current on-disk builds by the
+# process in this home's session lock, and that process still alive. The
+# turnend extension stays required for the same structural-backstop reason.
+fm_omp_extension_owns_supervision() {
+  local state=$1 root=$2 lock session_pid pair source marker version
+  lock="$state/.lock"
+  for pair in \
+    "fm-primary-omp-watch.ts:.omp-watch-extension-loaded" \
+    "fm-primary-turnend-guard.ts:.omp-turnend-extension-loaded"; do
+    source=${pair%%:*}
+    marker=${pair#*:}
+    version=$(fm_pi_extension_version "$root/.omp/extensions/$source") || return 1
+    fm_pi_extension_loaded "$state/$marker" "$version" "$lock" || return 1
+  done
+  session_pid=$(sed -n '1p' "$lock" 2>/dev/null)
+  fm_pid_alive "$session_pid"
+}
+
+# fm_primary_extension_owns_supervision <state> <root>
+# The extension-model ownership proof for the verdict below: true when EITHER
+# extension family proves a live lock-owning session. The markers bind to the
+# pid in state/.lock, so only the proof for the harness that actually owns the
+# current lock can match; a prior session of the other family left markers
+# naming a dead pid, which fail their own liveness leg. Accepting either proof
+# keeps the verdict independent of harness detection, so an ambient marker or
+# an ancestry climb in the calling shell cannot misroute it.
+fm_primary_extension_owns_supervision() {
+  local state=$1 root=$2
+  fm_pi_extension_owns_supervision "$state" "$root" && return 0
+  fm_omp_extension_owns_supervision "$state" "$root"
+}
+
 # fm_watcher_supervision_verdict <state> <watch-path> [grace] [home] [root]
 # Model-aware "is supervision healthy right now" verdict for the pull warning
 # guard (bin/fm-guard.sh), NOT the arm layer or the turn-end guard. Sets:
@@ -248,13 +283,14 @@ fm_pi_extension_owns_supervision() {
 # autoarm: a fresh beacon within grace is healthy even with no live watcher,
 # because the watcher only runs between turns; only a stale beacon is a lapse.
 # extension: a live identity-matched watcher is the ordinary healthy state, but a
-# genuinely unheld lock is also healthy while the beacon is fresh AND a live Pi
-# session provably owns continuity (fm_pi_extension_owns_supervision) - that is the
+# genuinely unheld lock is also healthy while the beacon is fresh AND a live
+# extension-family session provably owns continuity
+# (fm_primary_extension_owns_supervision) - that is the
 # extension's own tear-down-and-respawn hand-off, which it retries and escalates
 # itself. A lock with any recorded pid remains down if the strict health check fails.
 # Without ownership proof an unheld lock is down exactly as before, so an unloaded,
-# version-drifted, or exited Pi session still alarms immediately, and a cycle the
-# extension never restores still alarms once the beacon passes grace.
+# version-drifted, or exited extension-family session still alarms immediately, and
+# a cycle the extension never restores still alarms once the beacon passes grace.
 # persistent: require a live identity-matched watcher with a fresh beacon
 # (fm_watcher_healthy); a fresh leftover beacon with no live watcher is still down.
 # shellcheck disable=SC2034 # Read by callers after the function returns.
@@ -283,7 +319,7 @@ fm_watcher_supervision_verdict() {
     FM_WATCHER_VERDICT_OK=true
   elif [ "$fresh" = true ]; then
     if [ "$model" = extension ] && fm_watcher_lock_unheld "$state" \
-      && fm_pi_extension_owns_supervision "$state" "$root"; then
+      && fm_primary_extension_owns_supervision "$state" "$root"; then
       # shellcheck disable=SC2034 # Read by callers after the function returns.
       FM_WATCHER_VERDICT_OK=true
     else

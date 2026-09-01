@@ -60,6 +60,7 @@ The third is recorded below.
 | Claude | 2.1.222 (Claude Code) | `source=startup`, token quoted back in both `-p` and the TUI | `/clear` reports `source=clear` and `/compact` reports `source=compact`; both re-injected a fresh token that the model quoted back | `claude --continue` reports `source=resume` |
 | Codex | codex-cli 0.146.0 | `source=startup` under `codex exec`, token quoted back | Not reachable from a tracked project registration; see the limit below | `codex exec resume --last` reports `source=resume` |
 | Pi | 0.82.0 | `source=startup`, token quoted back in both `-p` and the TUI | `/new` raises `session_start` reason `new`, which the extension maps to `clear`; `/compact` raises `session_compact`, and both freshly injected source-stamped tokens were quoted back | `pi -c` reports reason `startup`, not `resume` |
+| omp | 18.0.11 | `session_start` carries no reason field, so every open maps to the full `startup` digest; the model quoted the digest's supervision protocol body back ("omp extension background wake.", plus the header harness name) in the interactive TUI | `/compact` fired `session_compact` and the re-emit digest reached model context (model still quoted the harness name post-compaction) | No reopen vocabulary exists to classify; omp's own continuation flags were not mapped and every open re-runs the idempotent digest |
 
 Two harness-specific consequences are load-bearing rather than incidental.
 
@@ -232,7 +233,7 @@ tests/fm-crew-state.test.sh
 
 ## Turn-end guard
 
-The blocking and bounded-follow-up mechanisms were validated across six harnesses on 2026-07-08 through 2026-08-13, with Claude's replacement Stop-owned path revalidated on 2026-07-24 and Cursor's stop-hook park validated on 2026-08-13.
+The blocking and bounded-follow-up mechanisms were validated across seven harnesses on 2026-07-08 through 2026-09-01, with Claude's replacement Stop-owned path revalidated on 2026-07-24, Cursor's stop-hook park validated on 2026-08-13, and omp validated on 2026-09-01.
 
 | Harness | Version verified | Mechanism | Observed result |
 | --- | --- | --- | --- |
@@ -242,6 +243,50 @@ The blocking and bounded-follow-up mechanisms were validated across six harnesse
 | Pi | 0.80.5 | Passive `agent_settled` callback | Exactly one guard follow-up ran for an unhealthy cycle, with no recursion across tool turns. |
 | Grok | 0.2.112 native and 0.2.73 pre-native | Running-payload adaptive `Stop` | Native false-to-true continuation stayed in one process with two model turns and zero resume launches; the field-absent pre-native process launched exactly one guarded resume. |
 | Cursor | 2026.08.11-e8db854 | Awaited `stop` hook park returning one `followup_message` | Exit 2 ended the turn normally, proving it cannot block; a returned follow-up ran a genuine second turn; a sleeping hook held the boundary open and the wake landed after it; `loop_limit` stopped the hook being invoked at its ceiling. |
+| omp | 18.0.11 | Passive `agent_end` callback with bounded `isIdle()` recheck | Exactly one `turn-end-guard` follow-up ran for an unsupervised home with in-flight work; the PreToolUse seatbelt denied a bash-wrapped arm live (`[watcher-nested]`); `/fm-watch-arm-omp` armed one extension-owned watcher with a fresh beacon; `/compact` fired `session_compact` and the re-emit digest reached model context; `/quit` tore the watcher down. |
+
+### omp primary, 2026-09-01
+
+omp was validated as a primary on 2026-09-01 against the installed homebrew omp 18.0.11 on macOS arm64, in a throwaway `FM_HOME` under `/tmp` with a git-initialized copy of the branch, a private tmux socket, and a real interactive omp TUI, never against a live home.
+
+```sh
+tmux -L fm-omp-live new-session -d -s omp \
+  'cd <throwaway-repo> && FM_HOME=<throwaway-home> omp --model glm-4.7-flash --thinking off'
+```
+
+Observed results:
+
+```text
+bin/fm-harness.sh            -> omp (OMPCODE=1 outranks the CLAUDECODE=1 omp also sets)
+bin/fm-lock.sh               -> lock acquired: harness pid <omp-pid>; state/.lock names the omp process
+session-start                -> .session-start-complete written; deferred NETWORK CHECKS stage ran;
+                                model quoted both the SUPERVISION OPERATING INSTRUCTIONS harness name
+                                ("omp DONE") and the protocol body's Mode line ("omp extension
+                                background wake.")
+.omp-*-extension-loaded      -> both markers written by the omp session pid at current builds,
+                                with no project-trust dialog
+turn-end guard               -> with one state/*.meta in flight and no watcher, agent_end forced one
+                                turn-end-guard follow-up the model acted on; with the watcher armed and
+                                healthy the guard allowed the turn
+PreToolUse seatbelt          -> FM_HOME=... bin/fm-watch-arm.sh through bash denied:
+                                [watcher-nested] a protected watcher command must not run through a wrapper...
+watcher arm                  -> /fm-watch-arm-omp armed extension arm child 1; state/.watch.lock/pid
+                                named a live bin/fm-watch.sh with a fresh beacon
+compaction                   -> /compact ("soft-compacted 55K->42K") fired session_compact; the
+                                extension classified then encoded the re-emit digest and the model
+                                still quoted the harness name after compaction
+exit                         -> /quit exited the session and the watcher pid was gone
+```
+
+Deterministic entry points for the omp surface:
+
+```sh
+tests/fm-omp-harness.test.sh
+tests/fm-omp-watch-extension.test.sh
+tests/fm-turnend-guard.test.sh
+```
+
+The deterministic suites pin omp detection precedence (including the docker-compose negative), session-lock ancestry, lock acquisition, the watch extension's ownership no-ops and actionable-close successor path, and the `agent_end` latching; the live pass above is what refreshed this record.
 
 ### Cursor primary park, 2026-08-13
 

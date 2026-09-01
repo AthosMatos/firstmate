@@ -356,6 +356,57 @@ test_e2e_daemon_parented_version_named_session_keeps_its_lock() {
   pass "session-lock e2e: a version-named session under a harness-named daemon keeps its own lock"
 }
 
+test_omp_session_ancestry_and_compose_negative() {
+  local dir fakebin shape got
+  dir="$TMP_ROOT/omp-ancestry"
+  fakebin=$(fm_fakebin "$dir")
+  mkdir -p "$dir/state"
+  cat > "$fakebin/ps" <<'SH'
+#!/usr/bin/env bash
+set -u
+field= pid=
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    -o) field=$2; shift 2 ;;
+    -p) pid=$2; shift 2 ;;
+    *) shift ;;
+  esac
+done
+case "$pid:$field:${FM_TEST_OMP_SHAPE:-session}" in
+  820:comm=:session) printf '%s\n' omp ;;
+  820:args=:session) printf '%s\n' 'omp --extension /Users/u/.omp/agent/extensions/orca-agent-status.ts' ;;
+  821:comm=:compose) printf '%s\n' docker-compose ;;
+  821:args=:compose) printf '%s\n' 'docker-compose up -d' ;;
+  820:ppid=:*|821:ppid=:*) printf '%s\n' 1 ;;
+  *:comm=:*) printf '%s\n' bash ;;
+  *:args=:*) printf '%s\n' 'bash /repo/bin/fm-wake-drain.sh' ;;
+  *:ppid=:*) printf '%s\n' 820 ;;
+esac
+SH
+  chmod +x "$fakebin/ps"
+
+  printf '820\n' > "$dir/state/.lock"
+  got=$(FM_TEST_OMP_SHAPE=session lib_eval "$fakebin" 'fm_harness_ancestry_pid') \
+    || fail "the omp session process was not found in the ancestry at all"
+  [ "$got" = 820 ] || fail "omp ancestry resolved '$got', expected the omp session pid 820"
+  FM_TEST_OMP_SHAPE=session lib_eval "$fakebin" 'fm_harness_pid_alive 820' \
+    || fail "a live omp session process was not recognized as a harness"
+  FM_TEST_OMP_SHAPE=session lib_eval "$fakebin" "fm_session_lock_owned_by_self '$dir/state'" \
+    || fail "the omp session holding the lock did not recognize itself as the owner"
+
+  # docker-compose merely CONTAINS the bytes "omp"; the anchored table must
+  # never claim it, or every compose-shaped process tree would look supervised.
+  printf '821\n' > "$dir/state/.lock"
+  if FM_TEST_OMP_SHAPE=compose lib_eval "$fakebin" 'fm_harness_ancestry_pid'; then
+    fail "a docker-compose ancestor was treated as the omp harness"
+  fi
+  if FM_TEST_OMP_SHAPE=compose lib_eval "$fakebin" "fm_session_lock_owned_by_self '$dir/state'"; then
+    fail "a docker-compose ancestor claimed the home's session lock"
+  fi
+  pass "session-lock: an omp session is identified by ancestry and docker-compose never is"
+}
+
+
 test_version_named_session_is_identified_on_both_platforms
 test_ordinary_paths_are_never_harness_processes
 test_harness_beyond_a_gap_never_owns_the_lock
@@ -363,3 +414,4 @@ test_competing_version_named_session_is_seen_as_live
 test_e2e_version_named_session_claims_the_home
 test_e2e_daemon_parented_session_claims_the_home
 test_e2e_daemon_parented_version_named_session_keeps_its_lock
+test_omp_session_ancestry_and_compose_negative

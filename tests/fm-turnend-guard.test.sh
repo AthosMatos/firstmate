@@ -13,6 +13,14 @@ set -u
 # shellcheck source=tests/lib.sh
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
+# The hook's block banner renders its repair line through live harness
+# detection, and the claude-shaped cases below pin that verdict with
+# CLAUDECODE=1. A suite run from inside a harness session (omp, Cursor, Pi,
+# Grok) inherits that harness's own marker, which outranks the pinned one, so
+# drop every ambient marker once for the whole suite to keep the asserted
+# banner independent of which harness launched the tests.
+unset OMPCODE CURSOR_AGENT CURSOR_INVOKED_AS GROK_AGENT PI_CODING_AGENT FM_PI_HARNESS 2>/dev/null || true
+
 # shellcheck source=/dev/null
 . "$ROOT/bin/fm-supervision-lib.sh"
 
@@ -1084,6 +1092,135 @@ EOF
   pass ".pi primary extension: delivery failure resets the logical-run latch"
 }
 
+test_omp_extension_injects_once_per_logical_agent_run() {
+  local repo home ext log out status
+  repo="$TMP_ROOT/omp-logical-run-root"
+  home="$TMP_ROOT/omp-logical-run-home"
+  ext="$repo/.omp/extensions/fm-primary-turnend-guard.ts"
+  log="$TMP_ROOT/omp-logical-run-guard.log"
+  mkdir -p "$repo/.omp/extensions/lib" "$repo/bin" "$home/state"
+  cp "$ROOT/.omp/extensions/fm-primary-turnend-guard.ts" "$ext"
+  cp "$ROOT/.omp/extensions/lib/fm-operational-input.ts" "$repo/.omp/extensions/lib/fm-operational-input.ts"
+  cp "$ROOT/bin/fm-operational-input.sh" "$repo/bin/fm-operational-input.sh"
+  cat > "$repo/bin/fm-turnend-guard.sh" <<'SH'
+#!/usr/bin/env bash
+cat >/dev/null
+printf 'guard\n' >> "${FM_GUARD_LOG:?}"
+printf 'logical-run guard fired\n' >&2
+exit 2
+SH
+  cat > "$repo/bin/fm-arm-pretool-check.sh" <<'SH'
+#!/usr/bin/env bash
+exit 0
+SH
+  cat > "$repo/bin/fm-cd-pretool-check.sh" <<'SH'
+#!/usr/bin/env bash
+exit 0
+SH
+  chmod +x "$repo/bin/fm-turnend-guard.sh" "$repo/bin/fm-arm-pretool-check.sh" "$repo/bin/fm-cd-pretool-check.sh"
+  # omp fires no agent_settled; the guard runs on agent_end once the session
+  # reports idle, so the mock context answers isIdle() true immediately and
+  # the follow-up's own agent_end clears the latch without re-running it.
+  out=$(PLUGIN="$ext" FM_HOME="$home" FM_GUARD_LOG="$log" node --input-type=module 2>&1 <<'EOF'
+import { readFileSync } from "node:fs";
+import { pathToFileURL } from "node:url";
+
+const handlers = new Map();
+let prompts = 0;
+const idleContext = { isIdle: () => true };
+const pi = {
+  on(event, handler) {
+    handlers.set(event, handler);
+  },
+  async sendUserMessage(message, options) {
+    prompts += 1;
+    if (!message.startsWith("\u2063FIRSTMATE_OP: v1 turn-end-guard: ")) throw new Error(`untyped operational prompt: ${message}`);
+    if (!message.includes("TURN WOULD END BLIND")) throw new Error(`unexpected prompt: ${message}`);
+    if (options?.deliverAs !== "followUp") throw new Error("guard prompt was not a follow-up");
+    await handlers.get("agent_end")?.({ type: "agent_end" }, idleContext);
+  },
+};
+const mod = await import(pathToFileURL(process.env.PLUGIN).href);
+mod.default(pi);
+if (handlers.has("agent_settled")) throw new Error("omp guard still subscribes to the agent_settled event omp never fires");
+if (handlers.has("turn_end")) throw new Error("guard still treats internal omp turns as logical runs");
+const ended = handlers.get("agent_end");
+if (!ended) throw new Error("agent_end handler was not registered");
+
+await ended({ type: "agent_end" }, idleContext);
+if (prompts !== 1) throw new Error(`no-tool run injected ${prompts} follow-ups`);
+
+for (let i = 0; i < 3; i += 1) {
+  await handlers.get("turn_end")?.({ type: "turn_end", turnIndex: i }, idleContext);
+}
+await ended({ type: "agent_end" }, idleContext);
+if (prompts !== 2) throw new Error(`multi-tool run produced ${prompts - 1} follow-ups`);
+
+const guardRuns = readFileSync(process.env.FM_GUARD_LOG, "utf8").trim().split("\n").length;
+if (guardRuns !== 2) throw new Error(`guard predicate ran ${guardRuns} times for two logical runs`);
+EOF
+)
+  status=$?
+  expect_code 0 "$status" "omp guard must inject once for no-tool and multi-tool logical runs"
+  [ -z "$out" ] || fail "omp logical-run guard test printed output: $out"
+  pass ".omp primary extension: no-tool and multi-tool runs each inject exactly one guard follow-up"
+}
+
+test_omp_extension_retries_after_followup_delivery_failure() {
+  local repo home ext out status
+  repo="$TMP_ROOT/omp-delivery-failure-root"
+  home="$TMP_ROOT/omp-delivery-failure-home"
+  ext="$repo/.omp/extensions/fm-primary-turnend-guard.ts"
+  mkdir -p "$repo/.omp/extensions/lib" "$repo/bin" "$home/state"
+  cp "$ROOT/.omp/extensions/fm-primary-turnend-guard.ts" "$ext"
+  cp "$ROOT/.omp/extensions/lib/fm-operational-input.ts" "$repo/.omp/extensions/lib/fm-operational-input.ts"
+  cp "$ROOT/bin/fm-operational-input.sh" "$repo/bin/fm-operational-input.sh"
+  cat > "$repo/bin/fm-turnend-guard.sh" <<'SH'
+#!/usr/bin/env bash
+cat >/dev/null
+printf 'logical-run guard fired\n' >&2
+exit 2
+SH
+  cat > "$repo/bin/fm-arm-pretool-check.sh" <<'SH'
+#!/usr/bin/env bash
+exit 0
+SH
+  cat > "$repo/bin/fm-cd-pretool-check.sh" <<'SH'
+#!/usr/bin/env bash
+exit 0
+SH
+  chmod +x "$repo/bin/fm-turnend-guard.sh" "$repo/bin/fm-arm-pretool-check.sh" "$repo/bin/fm-cd-pretool-check.sh"
+  out=$(PLUGIN="$ext" FM_HOME="$home" node --input-type=module 2>&1 <<'EOF'
+import { pathToFileURL } from "node:url";
+
+const handlers = new Map();
+let attempts = 0;
+const idleContext = { isIdle: () => true };
+const pi = {
+  on(event, handler) {
+    handlers.set(event, handler);
+  },
+  async sendUserMessage() {
+    attempts += 1;
+    if (attempts === 1) throw new Error("synthetic delivery failure");
+    await handlers.get("agent_end")?.({ type: "agent_end" }, idleContext);
+  },
+};
+const mod = await import(pathToFileURL(process.env.PLUGIN).href);
+mod.default(pi);
+const ended = handlers.get("agent_end");
+await ended({ type: "agent_end" }, idleContext);
+await ended({ type: "agent_end" }, idleContext);
+if (attempts !== 2) throw new Error(`expected delivery retry, saw ${attempts} attempts`);
+EOF
+)
+  status=$?
+  expect_code 0 "$status" "omp guard latch must reset after follow-up delivery failure"
+  [ -z "$out" ] || fail "omp delivery-failure guard test printed output: $out"
+  pass ".omp primary extension: delivery failure resets the logical-run latch"
+}
+
+
 # --- --claude cooperative mode -----------------------------------------------
 # In --claude mode the guard ignores stop_hook_active (Claude marks every stop
 # after ANY stop-hook continuation true, including asyncRewake rewake turns) and
@@ -1796,6 +1933,8 @@ test_codex_hook_ignores_nested_git_root_guard
 test_opencode_plugin_anchors_guard_to_worktree
 test_pi_extension_injects_once_per_logical_agent_run
 test_pi_extension_retries_after_followup_delivery_failure
+test_omp_extension_injects_once_per_logical_agent_run
+test_omp_extension_retries_after_followup_delivery_failure
 test_hook_claude_mode_reblocks_stop_hook_active_when_unhealthy
 test_hook_claude_mode_reblocks_x_mode_without_tasks
 test_hook_claude_mode_allows_when_autoarm_owner_alive

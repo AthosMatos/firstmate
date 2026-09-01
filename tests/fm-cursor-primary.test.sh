@@ -26,6 +26,12 @@ set -u
 # shellcheck source=tests/lib.sh
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
+# Drop omp's ambient harness marker (and Cursor's, which shares the hazard)
+# so detection cases pinning CLAUDECODE or a fake ps ancestry cannot be
+# outranked by the harness session running this suite; omp sets OMPCODE=1
+# for children and it precedes CLAUDECODE in bin/fm-harness.sh.
+unset OMPCODE CURSOR_AGENT CURSOR_INVOKED_AS 2>/dev/null || true
+
 TMP_ROOT=$(fm_test_tmproot fm-cursor-primary)
 fm_git_identity fmtest fmtest@example.invalid
 

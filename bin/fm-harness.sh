@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Detect the agent harness this process tree runs on.
-# Usage: fm-harness.sh                  print own harness: claude|codex|opencode|pi|pi-signed|grok|kimi|cursor|muse|unknown
+# Usage: fm-harness.sh                  print own harness: claude|codex|opencode|pi|pi-signed|omp|grok|kimi|cursor|muse|unknown
 #        fm-harness.sh crew             print the effective CREWMATE harness
 #                                        (config/crew-harness; "default" resolves to own)
 #        fm-harness.sh secondmate       print the harness the PRIMARY uses to launch
@@ -46,10 +46,15 @@ detect_own() {
   # at the launch boundary. Both are kept: the launch sanitization only covers
   # sessions fm-spawn started, while this ordering also covers a cursor session
   # a human started by hand. Verified live on cursor-agent 2026.08.11-e8db854:
-  # CURSOR_INVOKED_AS=cursor-agent is set on the agent process itself, and
   # CURSOR_AGENT=1 is set for the child/tool processes this script runs as.
+  # omp is checked BEFORE claude for the same reason. omp sets BOTH OMPCODE=1 and
+  # the Claude-compatible CLAUDECODE=1 for its children (verified live, omp
+  # 18.0.11), so whichever is tested first wins and omp's own marker is the
+  # unambiguous one; bin/fm-spawn.sh additionally clears a foreign OMPCODE at
+  # other harnesses' launch boundaries.
   [ "${CURSOR_AGENT:-}" = "1" ] && { echo cursor; return; }
   [ "${CURSOR_INVOKED_AS:-}" = "cursor-agent" ] && { echo cursor; return; }
+  [ "${OMPCODE:-}" = "1" ] && { echo omp; return; }
   [ "${CLAUDECODE:-}" = "1" ] && { echo claude; return; }
   if [ "${PI_CODING_AGENT:-}" = "true" ]; then
     if [ "${FM_PI_HARNESS:-}" = pi-signed ]; then echo pi-signed; else echo pi; fi
@@ -82,6 +87,7 @@ detect_own() {
       return
     fi
     case "$(basename -- "$comm")" in
+      omp) echo omp; return ;;
       *claude*) echo claude; return ;;
       *codex*) echo codex; return ;;
       *opencode*) echo opencode; return ;;
